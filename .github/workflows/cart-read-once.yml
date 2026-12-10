@@ -1,0 +1,19 @@
+name: Cart read once (cloud)
+on:
+  push:
+    branches: [cart-read-once]
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - run: npm install
+      - env:
+          AIKM_FIREBASE_SERVICE_ACCOUNT: ${{ secrets.AIKM_FIREBASE_SERVICE_ACCOUNT }}
+        run: node cat-read-once.js
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: cart, path: cart.json, if-no-files-found: ignore, retention-days: 1 }
