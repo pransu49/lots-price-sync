@@ -10,10 +10,13 @@ concurrency:
   cancel-in-progress: true
 jobs:
   alive:
-    runs-on: [self-hosted, windows, lots-office]
+    runs-on: [self-hosted, lots-office]  # Windows office PCs + Prabhat-Macbook (macOS)
     timeout-minutes: 5
-    defaults:
-      run:
-        shell: cmd
     steps:
-      - run: echo Office robot is online
+      - if: runner.os == 'Windows'
+        shell: cmd
+        run: echo Office robot is online
+      - if: runner.os != 'Windows'
+        shell: bash
+        run: echo "Robot computer $RUNNER_NAME is online"
+

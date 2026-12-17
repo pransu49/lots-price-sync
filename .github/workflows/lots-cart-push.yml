@@ -33,11 +33,14 @@ jobs:
   push:
     needs: check
     if: needs.check.outputs.pending == 'true'
-    runs-on: [self-hosted, windows, lots-office]
-    defaults:
-      run:
-        shell: cmd  # Windows blocks PowerShell scripts on the office PC
+    runs-on: [self-hosted, lots-office]  # Windows office PCs + Prabhat-Macbook (macOS)
     timeout-minutes: 20
+    env:
+      LOTS_USERNAME: ${{ secrets.LOTS_USERNAME }}
+      LOTS_PASSWORD: ${{ secrets.LOTS_PASSWORD }}
+      LOTS62_USERNAME: ${{ secrets.LOTS62_USERNAME }}
+      LOTS62_PASSWORD: ${{ secrets.LOTS62_PASSWORD }}
+      AIKM_FIREBASE_SERVICE_ACCOUNT: ${{ secrets.AIKM_FIREBASE_SERVICE_ACCOUNT }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,15 +48,29 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
-      - run: npm install
-      - run: npx playwright install chromium
-      - name: Upload to LOTS Smart Cart
-        env:
-          LOTS_USERNAME: ${{ secrets.LOTS_USERNAME }}
-          LOTS_PASSWORD: ${{ secrets.LOTS_PASSWORD }}
-          LOTS62_USERNAME: ${{ secrets.LOTS62_USERNAME }}
-          LOTS62_PASSWORD: ${{ secrets.LOTS62_PASSWORD }}
-          AIKM_FIREBASE_SERVICE_ACCOUNT: ${{ secrets.AIKM_FIREBASE_SERVICE_ACCOUNT }}
+      - name: Install dependencies (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd  # Windows blocks PowerShell scripts on the office PC
+        run: npm install
+      - name: Install dependencies (Mac)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: npm install
+      - name: Install Playwright browser (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd  # Windows blocks PowerShell scripts on the office PC
+        run: npx playwright install chromium
+      - name: Install Playwright browser (Mac)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: npx playwright install chromium
+      - name: Upload to LOTS Smart Cart (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd  # Windows blocks PowerShell scripts on the office PC
+        run: node lots-cart-push.js
+      - name: Upload to LOTS Smart Cart (Mac)
+        if: runner.os != 'Windows'
+        shell: bash
         run: node lots-cart-push.js
 
   # 3) Telegram alert if the upload failed
