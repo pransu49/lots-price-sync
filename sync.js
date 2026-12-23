@@ -329,6 +329,7 @@ async function main(){
   const priceOverrides = {};
   const slabOverrides = {};
   const lotsRawCost = {};
+  const lotsLinks = {};            // code -> LOTS's own product page address (slug), for the console's clickable titles
   const listedCodes = new Set();   // every code LOTS listed this run, even ones with no price right now
   let incompleteCats = 0;
   const posRecords = [];    // full LOTS-GN catalog for the POS (every product, not just known ones)
@@ -351,6 +352,7 @@ async function main(){
       const code = String(p.productCode || '').trim();
       if(!code) continue;
       listedCodes.add(code);
+      if(typeof p.slug === 'string' && p.slug.trim()) lotsLinks[code] = p.slug.trim();
       const slabs = buildSlabsFromPricingRecords(p.pricingRecords);
       if(!slabs.length) continue;
       const rawCost = slabs[slabs.length - 1][1];
@@ -617,6 +619,15 @@ async function main(){
 
     log(`Wrote ${aikmProducts.length} products across ${chunks.length} chunk(s) to aikm_admin/lotsCatalog.`);
     aikmCount = aikmProducts.length;
+
+    // Product page addresses, in one small zipped record (kept out of the big catalogue so open tabs don't re-download them)
+    try{
+      if(Object.keys(lotsLinks).length > 500){
+        const gz = require('zlib').gzipSync(JSON.stringify(lotsLinks));
+        await aikmDb.collection('aikm_admin').doc('lotsLinks').set({ gz, n: Object.keys(lotsLinks).length, at: savedAt });
+        log(`Saved ${Object.keys(lotsLinks).length} LOTS page links (${Math.round(gz.length / 1024)} KB).`);
+      }
+    }catch(e){ log('LOTS page links not saved: ' + e.message); }
   } else {
     log('AIKM_FIREBASE_SERVICE_ACCOUNT not set — skipping Order Mapper sync.');
   }
