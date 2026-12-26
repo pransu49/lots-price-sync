@@ -271,6 +271,82 @@ function buildSlabsFromPricingRecords(records){
   return out;
 }
 
+
+// ---------- Keyword sweep: finds products LOTS never tags into any category ----------
+// LOTS's category lists are incomplete (some items show up on the website's search but in no
+// category), so after the category scan we also search every known brand and product-name
+// start, and keep anything not already seen. Additive only: it can never remove or lower
+// what the category scan found, and any failure here is logged and skipped.
+// store = optional { code, pincode, makroNo } (LOTS 62); default is LOTS store 106.
+async function keywordSearch(cookieHeader, keyword, store){
+  store = store || {};
+  const sc = String(store.code || '106');
+  const out = [];
+  let page = 1, totalPages = 1;
+  while(page <= totalPages && page <= 6){
+    const body = {
+      searchKeyword: keyword, customerType: 'MKC', locale: 'en_US',
+      storeCode: sc,
+      assortPriceStoreCode: sc, assortOrderStoreCode: sc,
+      nonAssortPriceStoreCode: sc, nonAssortOrderStoreCode: sc,
+      pincode: store.pincode || '201310',
+      makroNo: store.makroNo || '5687000000337166',
+      reloadPrice: true, loadHierarchy: true,
+      page, pageSize: 60,
+    };
+    let data = null;
+    for(let attempt = 0; attempt < 3 && !data; attempt++){
+      try{
+        const res = await fetch('https://api.lotswholesale.com/next-product/public/api/search/v4', {
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'Cookie': cookieHeader }, body: JSON.stringify(body),
+        });
+        const j = await res.json();
+        const w = j && (j.productItemWrappers || (j.data && j.data.productItemWrappers));
+        if(!w || !Array.isArray(w.content)) throw new Error('no content (HTTP ' + res.status + ')');
+        data = w;
+      }catch(e){ await sleep(800 + attempt * 1200); }
+    }
+    if(!data) break;
+    out.push(...data.content);
+    totalPages = data.totalPages || 1;
+    page++;
+  }
+  return out;
+}
+
+// seenProducts = [{brand, name}] from the category scan; known = Set of codes already found.
+// Returns the NEW products only (raw LOTS product objects, same shape as the category lists).
+async function sweepMissing(cookieHeader, seenProducts, known, store, budgetMs){
+  const t0 = Date.now();
+  budgetMs = budgetMs || 14 * 60 * 1000;
+  const terms = new Map();
+  const add = t => { t = String(t || '').trim().toLowerCase().replace(/\s+/g, ' '); if(t.length >= 3 && !terms.has(t)) terms.set(t, 1); };
+  seenProducts.forEach(p => add(p.brand));
+  seenProducts.forEach(p => { const w = String(p.name || '').split(/\s+/).filter(Boolean); add(w.slice(0, 2).join(' ')); });
+  const list = [...terms.keys()];
+  log(`Keyword sweep: ${list.length} search terms...`);
+  const found = new Map();
+  let idx = 0, done = 0, failedTerms = 0;
+  async function worker(){
+    while(idx < list.length && Date.now() - t0 < budgetMs){
+      const term = list[idx++];
+      try{
+        const items = await keywordSearch(cookieHeader, term, store);
+        if(!items.length) failedTerms++;
+        for(const p of items){
+          const code = String(p.productCode || '').trim();
+          if(code && !known.has(code) && !found.has(code)) found.set(code, p);
+        }
+      }catch(e){ failedTerms++; }
+      done++;
+      if(done % 300 === 0) log(`  sweep ${done}/${list.length} terms, ${found.size} new products so far...`);
+    }
+  }
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  log(`Keyword sweep done: ${done}/${list.length} terms searched in ${Math.round((Date.now() - t0) / 1000)}s, ${found.size} products the category scan had missed.`);
+  return [...found.values()];
+}
+
 async function main(){
   if(!LOTS_USERNAME || !LOTS_PASSWORD || !SHOP_ID){
     console.error('Missing required env vars: LOTS_USERNAME, LOTS_PASSWORD, SHOP_ID');
@@ -337,11 +413,17 @@ async function main(){
   const aikmProducts = []; // full raw catalog for the Order Mapper tool — ALL LOTS products, not just ones in the billing app
   let matchedCount = 0;
 
-  for(let i = 0; i < categories.length; i++){
-    const cat = categories[i];
+  const termSource = [];   // brand/name of everything found so far, to drive the keyword sweep
+  const scanList = categories.concat([{ id: '__sweep__', name: '', dept: '' }]);
+  for(let i = 0; i < scanList.length; i++){
+    const cat = scanList[i];
     let products = [];
     try{
-      products = await fetchCategoryProducts(cookieHeader, cat.id);
+      if(cat.id === '__sweep__'){
+        products = await sweepMissing(cookieHeader, termSource, listedCodes);
+      }else{
+        products = await fetchCategoryProducts(cookieHeader, cat.id);
+      }
       if(products.incomplete){ incompleteCats++; log(`  category ${cat.name} (${cat.id}) only partly loaded - LOTS did not answer every page.`); }
     }catch(e){
       incompleteCats++;
@@ -351,6 +433,7 @@ async function main(){
     for(const p of products){
       const code = String(p.productCode || '').trim();
       if(!code) continue;
+      if(cat.id !== '__sweep__') termSource.push({ brand: p.brand, name: p.productName });
       listedCodes.add(code);
       if(typeof p.slug === 'string' && p.slug.trim()) lotsLinks[code] = p.slug.trim();
       const slabs = buildSlabsFromPricingRecords(p.pricingRecords);
@@ -676,7 +759,7 @@ async function sendWhatsApp(message){
   }
 }
 
-module.exports = { marginFor, salePriceFor, toPosRecord, writePosCatalog, loginAndGetSession, walkCategories, fetchCategoryProducts, buildSlabsFromPricingRecords, sendWhatsApp, log, sleep };
+module.exports = { marginFor, salePriceFor, toPosRecord, writePosCatalog, loginAndGetSession, walkCategories, fetchCategoryProducts, keywordSearch, sweepMissing, buildSlabsFromPricingRecords, sendWhatsApp, log, sleep };
 
 // only run the LOTS sync when this file is started directly (not when lots62-sync.js borrows its helpers)
 if(require.main === module) main()
