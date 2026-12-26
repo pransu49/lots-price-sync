@@ -2,12 +2,12 @@
  * Nightly POS backup.
  * Copies every Counter Billing record (bills, udhaar, prices, products, settings —
  * everything under shops/{SHOP_ID}, except the LOTS catalogs which re-sync themselves)
- * into one gzip file in the POS project's private Firebase Storage:
- *     pos-backups/YYYY-MM-DD.json.gz
+ * as one gzip file, saved in the AIKM Firebase project (a separate project, so the
+ * copy survives anything that happens to the POS project):
+ *     Firestore: posBackups/{YYYY-MM-DD}  (+ "parts" subcollection holding the file)
  * Keeps the last 30 days. Nothing is stored in this (public) GitHub repo.
  *
- * Restore: download the file from Firebase Console -> Storage -> pos-backups,
- * and ask Claude to restore it.
+ * Restore: ask Claude to restore a given day's backup into the POS.
  */
 const admin = require('firebase-admin');
 const zlib = require('zlib');
@@ -55,27 +55,33 @@ async function main(){
   const gz = zlib.gzipSync(Buffer.from(JSON.stringify(backup)));
   const day = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10); // IST date
 
-  // Find the project's storage bucket (new projects: .firebasestorage.app, older: .appspot.com)
-  let bucket = null;
-  for(const name of [`${sa.project_id}.firebasestorage.app`, `${sa.project_id}.appspot.com`]){
-    const b = admin.storage().bucket(name);
-    try{ const [ok] = await b.exists(); if(ok){ bucket = b; break; } }catch(e){ log(`bucket ${name}: ${e.message}`); }
-  }
-  if(!bucket) throw new Error('No Firebase Storage bucket found. Open Firebase Console -> Storage -> Get started once, then re-run.');
-
-  const path = `pos-backups/${day}.json.gz`;
-  await bucket.file(path).save(gz, { contentType: 'application/gzip', resumable: false, metadata: { metadata: { records: String(docs), bills: String(invoices) } } });
-  log(`Saved ${path} to ${bucket.name} (${(gz.length / 1024).toFixed(0)} KB compressed, ${docs} records, ${invoices} bills).`);
+  // Save into the AIKM Firebase project (a different project = off-site copy),
+  // split into ~800 KB pieces because one Firestore document holds at most 1 MB.
+  const aikmSa = JSON.parse(process.env.AIKM_FIREBASE_SERVICE_ACCOUNT);
+  const aikm = admin.initializeApp({ credential: admin.credential.cert(aikmSa) }, 'aikm').firestore();
+  const b64 = gz.toString('base64');
+  const PART = 800 * 1024;
+  const parts = [];
+  for(let i = 0; i < b64.length; i += PART) parts.push(b64.slice(i, i + PART));
+  const dayRef = aikm.collection('posBackups').doc(day);
+  const old = await dayRef.collection('parts').listDocuments();
+  await Promise.all(old.map(d => d.delete()));
+  for(let i = 0; i < parts.length; i++) await dayRef.collection('parts').doc(String(i).padStart(3, '0')).set({ d: parts[i] });
+  await dayRef.set({ day, createdAt: backup.createdAt, records: docs, bills: invoices, parts: parts.length, sizeKB: Math.round(gz.length / 1024), sourceProject: sa.project_id, shopId });
+  log(`Saved backup ${day} to the AIKM project (posBackups/${day}): ${(gz.length / 1024).toFixed(0)} KB compressed in ${parts.length} part(s), ${docs} records, ${invoices} bills.`);
 
   // keep only the last KEEP_DAYS days
-  const [files] = await bucket.getFiles({ prefix: 'pos-backups/' });
   const cutoff = new Date(Date.now() - KEEP_DAYS * 86400e3).toISOString().slice(0, 10);
+  const all = await aikm.collection('posBackups').listDocuments();
   let removed = 0;
-  for(const f of files){
-    const m = f.name.match(/pos-backups\/(\d{4}-\d{2}-\d{2})\.json\.gz$/);
-    if(m && m[1] < cutoff){ await f.delete(); removed++; }
+  for(const d of all){
+    if(d.id < cutoff){
+      const ps = await d.collection('parts').listDocuments();
+      await Promise.all(ps.map(x => x.delete()));
+      await d.delete(); removed++;
+    }
   }
-  log(`Backups kept: ${files.length - removed} (removed ${removed} older than ${KEEP_DAYS} days).`);
+  log(`Backups kept: ${all.length - removed} day(s) (removed ${removed} older than ${KEEP_DAYS} days).`);
 }
 
 main().then(() => process.exit(0)).catch(e => { console.error('POS backup failed:', e.message); process.exit(1); });
