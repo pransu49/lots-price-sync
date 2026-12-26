@@ -14,7 +14,7 @@
 const admin = require('firebase-admin');
 const fs = require('fs');
 const path = require('path');
-const { toPosRecord, writePosCatalog, loginAndGetSession, walkCategories, fetchCategoryProducts, buildSlabsFromPricingRecords, sendWhatsApp, log, sleep } = require('./sync.js');
+const { toPosRecord, writePosCatalog, loginAndGetSession, walkCategories, fetchCategoryProducts, sweepMissing, buildSlabsFromPricingRecords, sendWhatsApp, log, sleep } = require('./sync.js');
 
 const USER = process.env.LOTS62_USERNAME;
 const PASS = process.env.LOTS62_PASSWORD;
@@ -116,15 +116,24 @@ async function main(){
   let itemMaster = {};
   try{ itemMaster = JSON.parse(fs.readFileSync(path.join(__dirname, 'lots-item-master.json'), 'utf8')); }catch(e){ log('lots-item-master.json not found — barcode/GST/HSN skipped.'); }
   let incomplete = 0;
-  for(const cat of categories){
+  const termSource = [];
+  const known62 = new Set();
+  const scanList = categories.concat([{ id: '__sweep__', name: '', dept: '' }]);
+  for(const cat of scanList){
     let products = [];
     try{
-      products = await fetchCategoryProducts(cookieHeader, cat.id, store);
-      if(products.incomplete) incomplete++;
+      if(cat.id === '__sweep__'){
+        products = await sweepMissing(cookieHeader, termSource, known62, store);
+      }else{
+        products = await fetchCategoryProducts(cookieHeader, cat.id, store);
+        if(products.incomplete) incomplete++;
+      }
     }catch(e){ incomplete++; continue; }
     for(const p of products){
       const code = String(p.productCode || '').trim();
       if(!code || byCode.has(code)) continue;
+      known62.add(code);
+      if(cat.id !== '__sweep__') termSource.push({ brand: p.brand, name: p.productName });
       const slabs = buildSlabsFromPricingRecords(p.pricingRecords);
       if(!slabs.length) continue;
       const out = { code, name: p.productName || '' };
