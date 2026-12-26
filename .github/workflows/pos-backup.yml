@@ -1,0 +1,27 @@
+name: POS Nightly Backup
+
+on:
+  schedule:
+    # 11:47 PM IST every night (18:17 UTC). Odd minute so GitHub starts it closer to on time.
+    - cron: '17 18 * * *'
+  workflow_dispatch: {}
+
+concurrency:
+  group: pos-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - run: npm install --no-audit --no-fund firebase-admin@12
+      - name: Back up POS data
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          SHOP_ID: ${{ secrets.SHOP_ID }}
+        run: node pos-backup.js
