@@ -698,6 +698,9 @@ async function main(){
       savedAt,
       productCount: aikmProducts.length,
       chunkCount: chunks.length,
+      // owner 1 Jan 2027: true only when every LOTS category loaded fully - the Amazon robot then treats a mapped code that is
+      // missing here (on 2 saves 12 h apart) as "removed from LOTS" and sets its listings to 0.
+      complete: incompleteCats === 0,
     });
 
     log(`Wrote ${aikmProducts.length} products across ${chunks.length} chunk(s) to aikm_admin/lotsCatalog.`);
